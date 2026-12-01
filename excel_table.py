@@ -258,7 +258,9 @@ def extract(t: Table, row_filter: dict[str, list[str]] | None = None, label_colu
     for i in _wanted_rows(t, row_filter):
         row = t.rows[i]
         get = lambda c: _num(row[c]) if c < len(row) else None  # noqa: E731
-        breaks = [{"from_kg": tier, "rate": get(c)} for tier, c in zip(t.tiers, t.tier_cols) if get(c) is not None]
+        # Todas las columnas de tramo, también las N/A (rate None): así el tramo N/A queda vacío y no toma
+        # la tarifa del tramo vecino al pasar a columnas (tariff_parser.pick_rate).
+        breaks = [{"from_kg": tier, "rate": get(c)} for tier, c in zip(t.tiers, t.tier_cols)]
         mn = get(t.min_col)
         fuel = get(t.fuel_col) if t.fuel_col is not None else None
         note = t.cell(i, label_idx) if label_idx is not None else ""

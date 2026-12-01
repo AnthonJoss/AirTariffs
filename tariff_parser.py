@@ -37,6 +37,7 @@ Reglas:
 - Encabezados de tramo con "k" ("1k 45k 100k 300k 500k 1000k") son KILOS (1, 45, 100, 300, 500, 1000 kg), no miles: "45k" -> [45,tarifa]. "1k" o "N" es el tramo base [0,tarifa].
 - tramos: cada tramo de peso con su tarifa por kg. "+100" -> [100,tarifa]. "-100", "<100", "N" o "Normal" -> [0,tarifa].
 - Cada columna de tarifa del encabezado es UN tramo con SU propio from_kg, tal cual está impreso: `Min +45 +100 +300 +500 +1000` -> [45,..],[100,..],[300,..],[500,..],[1000,..]. NUNCA inventes un tramo base [0] ni corras las columnas: el tramo base [0] existe SOLO si hay una columna explícita N / Normal / Base / "-X" / "<X" / "1k". Devuelve tantos tramos como columnas de tarifa tenga el encabezado.
+- Un tramo sin tarifa en esa fila ("N/A", "NA", "-", celda vacía, "on request") va con tarifa null en SU columna ([500,null]): NUNCA copies la tarifa de otro tramo ni de la fila de arriba. Si la fila no tiene NINGUNA tarifa por tramo (todo N/A), omítela.
 - min es el cargo mínimo por envío (null si el PDF no lo trae). No lo mezcles con los tramos.
 - fuel es la columna "Fuel x KG" de esa fila (0 si es 0, null si el PDF no tiene esa columna). NO la sumes a las tarifas. Ignora la columna "Rate All in".
 - "origin" es donde sale la carga y "destination" a donde llega. Usa el contexto: "Nonstop uplift from JFK/BOS..." significa que JFK, BOS... son orígenes y la columna/encabezado "To" (FCO, MXP) es el destino; "Station: MIA" en una hoja de tarifas significa origen MIA.
@@ -187,28 +188,41 @@ def extract_with_llm(text: str, skip_comments: bool = False, context: str = "") 
     return best
 
 
-def pick_rate(breaks: list[dict], required: int):
-    """Tarifa del tramo más alto <= required; si no hay, la del tramo más bajo."""
-    if not breaks:
+def pick_rate(breaks: list[dict], required: int, tiers: list[int] | None = None):
+    """Tarifa del tramo que corresponde a `required`: el tramo más alto <= required; si no hay, el más bajo.
+
+    El tramo se elige entre las COLUMNAS de la tabla (`tiers` del encabezado + los tramos de la fila, tengan
+    o no tarifa), no solo entre los que traen precio: si ese tramo es "N/A" en la fila, la columna queda
+    vacía (None). Antes se elegía entre los tramos con precio y un N/A en +500/+1000 se llenaba con la
+    tarifa de +250 (Etihad W26-27).
+    """
+    rates = {b["from_kg"]: b["rate"] for b in breaks}
+    cols = sorted(set(tiers or []) | set(rates))
+    if not cols:
         return None
-    le = [b for b in breaks if b["from_kg"] <= required]
-    chosen = max(le, key=lambda b: b["from_kg"]) if le else min(breaks, key=lambda b: b["from_kg"])
-    return chosen["rate"]
+    le = [t for t in cols if t <= required]
+    return rates.get(max(le) if le else min(cols))
 
 
-def to_columns(row: dict, fill_n: bool = False) -> dict:
+RATE_KEYS = ("n", "w45", "w100", "w300", "w500", "w1000")
+
+
+def to_columns(row: dict, fill_n: bool = False, tiers: list[int] | None = None) -> dict:
     """Mapea tramos de peso a las columnas de `tariffs` (n, 45, 100, 300, 500, 1000).
 
     `n` es la tarifa del tramo base (desde 0 kg: columna N / Normal / "-100"…). Si el documento no tiene
     tramo base, `n` queda vacío: no se inventa. Solo con `fill_n` (perfil de cliente que lo pide, como
     EgyptAir) se rellena con la tarifa del tramo más bajo.
+    `tiers`: tramos del encabezado de la tabla; un tramo N/A de la fila queda vacío (ver `pick_rate`).
     """
-    br = [b for b in row.get("breaks", []) if b.get("rate") is not None and b.get("from_kg") is not None]
-    base = [b for b in br if b["from_kg"] == 0]
+    # Tramos de la fila con su columna, también los que vienen sin tarifa (N/A -> rate None).
+    br = [b for b in row.get("breaks", []) if b.get("from_kg") is not None]
+    priced = [b for b in br if b.get("rate") is not None]
+    base = [b for b in priced if b["from_kg"] == 0]
     if base:
         n_rate = base[0]["rate"]
     else:
-        n_rate = min(br, key=lambda b: b["from_kg"])["rate"] if (br and fill_n) else None
+        n_rate = min(priced, key=lambda b: b["from_kg"])["rate"] if (priced and fill_n) else None
     return {
         **({"note": row["note"]} if row.get("note") else {}),
         "origin": (row.get("origin") or "").upper(),
@@ -216,11 +230,11 @@ def to_columns(row: dict, fill_n: bool = False) -> dict:
         "min": row.get("min"),
         "fuel": row.get("fuel_per_kg"),
         "n": n_rate,
-        "w45": pick_rate(br, 45),
-        "w100": pick_rate(br, 100),
-        "w300": pick_rate(br, 300),
-        "w500": pick_rate(br, 500),
-        "w1000": pick_rate(br, 1000),
+        "w45": pick_rate(br, 45, tiers),
+        "w100": pick_rate(br, 100, tiers),
+        "w300": pick_rate(br, 300, tiers),
+        "w500": pick_rate(br, 500, tiers),
+        "w1000": pick_rate(br, 1000, tiers),
     }
 
 
@@ -292,7 +306,13 @@ def parse_file(path: Path, client_id: int | None = None, instructions: str | Non
         fixed, skipped = tier_headers.align(data.get("rows", []), tiers)
         data["tier_header"] = {"from_kg": tiers, "realigned_rows": fixed, "unmatched_rows": skipped}
     fill_n = bool(prof and prof.get("n_from_lowest"))
-    data["rows"] = [to_columns(r, fill_n) for r in data.get("rows", [])]
+    # Los tramos del encabezado solo valen para las filas de ESE texto (no para las de una tabla leída aparte).
+    header_tiers = tiers if (tiers and not use_fixed_used and not table) else None
+    rows = [to_columns(r, fill_n, header_tiers) for r in data.get("rows", [])]
+    # Una fila toda en N/A no es una tarifa: no se carga (ni con su mínimo).
+    data["rows"] = [r for r in rows if any(r[k] is not None for k in RATE_KEYS)]
+    if len(data["rows"]) < len(rows):
+        data["skipped_no_rates"] = len(rows) - len(data["rows"])
     # Una columna de fuel toda en 0/None no es una columna real (EgyptAir): no se muestra ni crea fees.
     if not any(r["fuel"] for r in data["rows"]):
         for r in data["rows"]:

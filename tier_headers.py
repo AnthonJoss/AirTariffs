@@ -10,9 +10,10 @@ import re
 
 _SPLIT = re.compile(r"\s*\|\s*|\s+")
 
-# Unidades y palabras de relleno que acompañan a los encabezados: "Minimum USD", "+100 USD/kg", "100 kg+", "Min charge".
+# Unidades y palabras de relleno que acompañan a los encabezados: "Minimum USD", "+100 USD/kg", "100 kg+", "Min charge",
+# "+45 K" (Etihad: la "K" suelta, separada del número, es la unidad; "45k" pegado lo resuelve `_tier`).
 _UNITS = re.compile(
-    r"(?i)(?:us\$|usd|eur|gbp|cad|mxn|[$€£]|per\s*kgs?|/\s*kgs?|\bkgs?\b|(?<=\d)kgs?|\blbs?\b|\brates?\b|\bcharges?\b|\bcargo\b"
+    r"(?i)(?:us\$|usd|eur|gbp|cad|mxn|[$€£]|per\s*kgs?|/\s*kgs?|\bkgs?\b|(?<=\d)kgs?|\bk\b|\blbs?\b|\brates?\b|\bcharges?\b|\bcargo\b"
     r"|\btarifa\b|\bflat\b|\bper\s*shipment\b|\(|\)|\*)"
 )
 # Solo variantes inequívocas de "mínimo": nada de "M"/"MC" sueltas, que chocan con cualquier columna.
@@ -94,6 +95,8 @@ def align(rows: list[dict], tiers: list[int]) -> tuple[int, int]:
 
 
 _NUM = re.compile(r"^\$?\d+(?:\.\d+)?$")
+# Celda de tramo sin tarifa ("N/A", "NA", "-"): cuenta como columna de la línea de datos.
+_NA = re.compile(r"(?i)^(?:n/?a|-|–|—)$")
 _IATA = re.compile(r"^[A-Z]{3}$")
 
 
@@ -111,7 +114,7 @@ def expected_rows(text: str) -> int | None:
     count = 0
     for line in text.splitlines():
         tokens = [t for t in _SPLIT.split(line.strip()) if t]
-        nums = sum(1 for t in tokens if _NUM.match(t))
+        nums = sum(1 for t in tokens if _NUM.match(t) or _NA.match(t))
         if nums >= need and any(_IATA.match(t) for t in tokens):
             count += 1
     return count or None
