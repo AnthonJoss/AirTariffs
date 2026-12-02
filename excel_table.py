@@ -26,6 +26,10 @@ MAX_FACET_VALUES = 150
 _DEST_CODE_HEADER = re.compile(r"dest\w*\W*(code|iata|id)|^(to|dst|dest|destination)\W*(code|iata)?$|^arr", re.I)
 _DEST_HEADER = re.compile(r"dest|^to$|^arr", re.I)
 _ORIGIN_HEADER = re.compile(r"orig|^from$|^pol$|^dep|^station$", re.I)
+# Sin columna "dest…" con códigos: una columna "Airport Code" / "IATA" / "Code" (Etihad W26-27).
+_CODE_HEADER = re.compile(r"airport\W*code|iata|^code$", re.I)
+# Orígenes de toda la hoja en una línea arriba del encabezado: `ORIGINS | RDU, IAH, BWI…` u `Origins: RDU…`.
+_SHEET_ORIGINS_LABEL = re.compile(r"^\s*(origins?|from|ex)\s*:?\s*$", re.I)
 _FUEL_HEADER = re.compile(r"fuel|fsc", re.I)
 
 
@@ -60,7 +64,7 @@ class Table:
     tier_cols: list[int]
     tiers: list[int]
     fuel_col: int | None
-    origin_col: int
+    origin_col: int | None  # None: la hoja no tiene columna de origen y usa `sheet_origins`
     dest_col: int
     data: list[int]  # índices (en rows) de las filas con destino y alguna tarifa
     no_rates: int  # filas con destino pero sin ninguna tarifa por tramo (p. ej. solo pivotes)
@@ -68,6 +72,14 @@ class Table:
     # "miami" -> "MIA": ciudades que el libro nombra con su código entre paréntesis en las zonas
     names: dict[str, str] = field(default_factory=dict)
     facet_cols: list[int] = field(default_factory=list)
+    # Orígenes de toda la hoja (línea `ORIGINS | RDU, IAH…` arriba del encabezado) cuando no hay columna.
+    sheet_origins: list[str] = field(default_factory=list)
+    sheet_origins_label: str = ""
+
+    def row_origins(self, i: int) -> list[str]:
+        if self.origin_col is None:
+            return list(self.sheet_origins)
+        return self.origins(self.cell(i, self.origin_col))
 
     def cell(self, i: int, c: int) -> str:
         row = self.rows[i]
@@ -128,6 +140,27 @@ def _zones(rows: list[list], upto: int) -> dict[str, list[str]]:
     return zones
 
 
+def _sheet_origins(rows: list[list], upto: int) -> tuple[str, list[str]] | None:
+    """(etiqueta, aeropuertos) de una línea `ORIGINS | RDU, IAH, …` arriba del encabezado (o en una celda)."""
+    for row in rows[:upto]:
+        cells = [_s(c) for c in row if _s(c)]
+        if not cells:
+            continue
+        if len(cells) == 1 and ":" in cells[0]:
+            label, _, rest = cells[0].partition(":")
+        else:
+            label, rest = cells[0], " ".join(cells[1:])
+        if not _SHEET_ORIGINS_LABEL.match(label):
+            continue
+        codes = CODES_IN_PARENS.findall(rest)
+        if not codes:
+            tokens = [t for t in SEP.split(rest) if t]
+            codes = tokens if tokens and all(IATA.match(t) for t in tokens) else []
+        if codes:
+            return label.strip().rstrip(":").strip(), list(dict.fromkeys(codes))
+    return None
+
+
 def find_table(ws, name: str | None = None) -> Table | None:
     rows = [list(r) for r in ws.iter_rows(values_only=True)]
     found = _find_header(rows)
@@ -150,14 +183,32 @@ def find_table(ws, name: str | None = None) -> Table | None:
     if dest is None:
         dest = next((c for c in range(width) if _DEST_HEADER.search(columns[c]) and iata_share(c) >= 0.8), None)
     if dest is None:
+        dest = next((c for c in range(width) if _CODE_HEADER.search(columns[c])
+                     and not _ORIGIN_HEADER.search(columns[c]) and iata_share(c) >= 0.8), None)
+    if dest is None:
         return None
     origin = next((c for c in range(width) if c != dest and _ORIGIN_HEADER.search(columns[c])), None)
-    if origin is None:
+    sheet_origins = _sheet_origins(rows, h) if origin is None else None
+    if origin is None and sheet_origins:
+        # La línea ORIGINS lista los aeropuertos, pero si otra columna trae esos códigos fila a fila (hojas
+        # AVI/LIC de Etihad: `Airport Code` = JFK, IAD… y `Destination` = AUH) el origen es esa columna.
+        allowed = set(sheet_origins[1])
+        dest_rows = [i for i in body if dest < len(rows[i]) and IATA.match(_s(rows[i][dest]))]
+
+        def codes_in(c: int) -> set[str]:
+            return {_s(rows[i][c]) for i in dest_rows if c < len(rows[i]) and _s(rows[i][c])}
+
+        origin = next((c for c in range(width) if c != dest and codes_in(c) and codes_in(c) <= allowed), None)
+        if origin is not None:
+            sheet_origins = None
+    if origin is None and not sheet_origins:
         return None
     fuel = next((c for c in range(width) if _FUEL_HEADER.search(columns[c]) and c not in tier_cols), None)
 
     t = Table(name or ws.title, rows, h, columns, min_col, tier_cols, tiers, fuel, origin, dest, [], 0)
     t.zones = _zones(rows, h)
+    if sheet_origins:
+        t.sheet_origins_label, t.sheet_origins = sheet_origins
     for r in rows[:h]:
         for city, code in NAME_WITH_CODE.findall(" ".join(_s(c) for c in r if _s(c))):
             t.names.setdefault(city.strip().lower(), code)
@@ -210,13 +261,13 @@ def describe(t: Table, with_matrix: bool = True) -> dict:
     matrix = []
     tariffs = 0
     for i in t.data:
-        n = len(t.origins(t.cell(i, t.origin_col))) or 1
+        n = len(t.row_origins(i)) or 1
         tariffs += n
         if with_matrix:
             matrix.append([index[k].get(t.cell(i, c), -1) for k, c in enumerate(t.facet_cols)] + [n])
     return {
         "header_row": t.header + 1,
-        "origin_column": t.columns[t.origin_col],
+        "origin_column": t.columns[t.origin_col] if t.origin_col is not None else t.sheet_origins_label,
         "destination_column": t.columns[t.dest_col],
         "tiers": t.tiers,
         "lines": len(t.data),
@@ -264,7 +315,7 @@ def extract(t: Table, row_filter: dict[str, list[str]] | None = None, label_colu
         mn = get(t.min_col)
         fuel = get(t.fuel_col) if t.fuel_col is not None else None
         note = t.cell(i, label_idx) if label_idx is not None else ""
-        for origin in t.origins(t.cell(i, t.origin_col)):
+        for origin in t.row_origins(i):
             out.append({
                 "origin": origin,
                 "destination": t.cell(i, t.dest_col),
