@@ -220,3 +220,70 @@ POST http://localhost:8001/tariffs/history/restore
 Content-Type: application/json
 
 {"archive_ids": [1]}
+
+### ── Marítimo (ocean/): Excel FCL de cualquier naviera ──
+
+### Ocean: hojas del Excel con el mapeo detectado (o el formato guardado de la naviera)
+POST http://localhost:8001/ocean/sheets
+Content-Type: multipart/form-data; boundary=b
+
+--b
+Content-Disposition: form-data; name="company_id"
+
+1446
+--b
+Content-Disposition: form-data; name="file"; filename="rates.xlsx"
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+
+< ./samples/rates.xlsx
+--b--
+
+### Ocean: preview (no escribe). config = {company_id, lookup_mode, sheets:[{name, mappings}], extra_fees, ...}
+POST http://localhost:8001/ocean/parse
+Content-Type: multipart/form-data; boundary=b
+
+--b
+Content-Disposition: form-data; name="config"
+
+{"company_id": 1446, "commodity_id": 4, "lookup_mode": "code", "sheets": [{"name": "Rates", "mappings": [{"header": "POL", "role": "origin_code"}, {"header": "POD", "role": "destination_code"}, {"header": "40HC", "role": "cost_40hc"}]}]}
+--b
+Content-Disposition: form-data; name="file"; filename="rates.xlsx"
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+
+< ./samples/rates.xlsx
+--b--
+
+### Ocean: insert (routes = las de /ocean/parse). "dry_run": true valida y cuenta sin escribir
+POST http://localhost:8001/ocean/insert
+Content-Type: application/json
+
+{"header": {"company_id": 1446, "f_end": "2027-03-31", "num_contract": null, "commodity_id": 4,
+            "source_file": "rates.xlsx", "replace": {"mode": "same_routes"}},
+ "routes": [], "dry_run": true}
+
+### Ocean: últimas subidas
+GET http://localhost:8001/ocean/uploads?limit=10
+
+### Ocean: tarifas de un lote
+GET http://localhost:8001/ocean/uploads/<batch_id>/tariffs
+
+### Ocean: deshacer un lote ("dry_run": true solo cuenta)
+POST http://localhost:8001/ocean/uploads/revert
+Content-Type: application/json
+
+{"batch_id": "<batch_id>", "dry_run": true}
+
+### Ocean: navieras (company_types 5)
+GET http://localhost:8001/ocean/carriers?q=ocean
+
+### Ocean: catálogos (commodities, fees marítimos, contenedores, roles de columna)
+GET http://localhost:8001/ocean/catalogs
+
+### Ocean: buscar puerto / rampa / ciudad
+GET http://localhost:8001/ocean/ports?q=klang
+
+### Ocean: guardar el código de la naviera para un puerto (transport_providers)
+POST http://localhost:8001/ocean/ports/alias
+Content-Type: application/json
+
+{"company_id": 1446, "code": "PORT KELANG", "transport_id": 1533, "fullname": "PORT KELANG"}

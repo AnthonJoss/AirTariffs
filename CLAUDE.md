@@ -27,6 +27,15 @@ Air fare/tariff REST API built with FastAPI (single module: `main.py`). Dependen
 - Histórico (`tariff_archive.py`, tabla `airtariff_archive`, la crea el servicio): archivar = `tariffs.active = 0` + renglón de bitácora; no se borra nada. `header.replace` en `/tariffs/insert` ({mode: same_routes|whole_airline|airline_all|batches, batch_ids, any_provider}) archiva lo que la subida nueva sustituye en la MISMA transacción del insert, sin tocar la misma tanda (`run_id`/`batch_id`). `POST /tariffs/replace/preview` (cuenta, no toca), `POST /tariffs/archive` (una tanda o tarifas sueltas a mano), `GET /tariffs/history?airline_id=` y `POST /tariffs/history/restore`. Revertir el lote que reemplazó (`upload_history.revert_batch`) restaura lo que archivó.
 - Gmail: `python gmail_client.py` autoriza una vez; `/mails-ui` baja PDFs a `pdfs/`.
 
+## Tarifas marítimas (ocean/, Excel → MySQL)
+- Módulo `ocean/` (rutas `/ocean/*` en `main.py`): port de TariffsUpload (detector de columnas + extractor) sin LLM. Lo usa office_tms ▸ Maritime ▸ Upload vía `tmsbackendnew` (`OceanTariffUploadController`, `/api/v1/nextmind/ocean-upload/*`, roles Admin y Admin Comercial).
+- Flujo: `/ocean/sheets` (mapeo detectado o formato guardado por naviera en `ocean_upload_profiles`) → `/ocean/parse` (preview, no escribe) → `/ocean/insert` (una transacción; lote en `ocean_tariff_uploads`, que se deshace con `/ocean/uploads/revert`).
+- Fees extra (`extra_fees`): condiciones `apply_to`, `port_condition`, `port_codes`, `country_filter` y `text_condition {terms, column?}` (palabra completa en las columnas de comentario; ONE: EFS solo donde la nota lo menciona).
+- `type_tariff = 1`, `via_id` = POL. Fee de flete por `load_type_id` (`ocean/containers.py`); los fees se resuelven por id (hay dos `O/F RH40`).
+- Puertos: modo código (UN/LOCODE, luego `transport_providers` de la naviera) o nombre (override de la naviera, luego LIKE). El modo se sugiere por los valores de la columna. Nunca aeropuertos (`type_id` 1). Lo que falta se resuelve desde el office y queda como alias en `transport_providers`.
+- Reemplazo: `none` / `same_routes` / `contract`; lo reemplazado queda `active = 0` y el revert lo reactiva.
+- Tests sin BD: `.venv/bin/python -m unittest discover -s tests`.
+
 ## Velocidad del análisis
 
 - EgyptAir se analiza sin LLM con `egypt_parser.py` (determinista, instantáneo); si el formato no cuadra devuelve `None` y se usa el LLM.

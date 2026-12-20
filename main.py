@@ -541,3 +541,126 @@ dl.onclick=async()=>{
 };
 </script></body></html>
 """
+
+
+# ---------------- Tarifas marítimas (FCL) desde Excel: /ocean/* ----------------
+# Port de las reglas de TariffsUpload. Flujo: sheets (mapeo sugerido) → parse (preview, no escribe)
+# → insert (una transacción, lote que se puede deshacer). Ver ocean/__init__.py.
+
+from ocean import db as ocean_db  # noqa: E402
+from ocean import ports as ocean_ports  # noqa: E402
+from ocean import service as ocean_service  # noqa: E402
+from ocean.reader import ExcelError as OceanExcelError  # noqa: E402
+
+OCEAN_MAX_BYTES = 25 * 1024 * 1024
+
+
+async def _ocean_file(file: UploadFile) -> bytes:
+    if not (file.filename or "").lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(400, "Only Excel files (.xlsx, .xlsm). Save an old .xls as .xlsx.")
+    data = await file.read()
+    if len(data) > OCEAN_MAX_BYTES:
+        raise HTTPException(413, "The file is larger than 25 MB.")
+    return data
+
+
+def _ocean_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except (ocean_service.ParseError, ocean_db.UploadError, OceanExcelError, ValueError) as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/ocean/sheets")
+async def ocean_sheets(file: UploadFile = File(...), company_id: int | None = Form(None)):
+    """Hojas del Excel con el mapeo de columnas sugerido (o el formato guardado de la naviera)."""
+    data = await _ocean_file(file)
+    return await run_in_threadpool(_ocean_call, ocean_service.sheets, data, file.filename, company_id)
+
+
+@app.post("/ocean/parse")
+async def ocean_parse(file: UploadFile = File(...), config: str = Form(...)):
+    """Preview de las tarifas con el mapeo elegido: rutas, contenedores, fees y puertos faltantes. No escribe."""
+    data = await _ocean_file(file)
+    try:
+        cfg = json.loads(config)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "config must be JSON.")
+    return await run_in_threadpool(_ocean_call, ocean_service.parse, data, file.filename, cfg)
+
+
+class OceanInsertRequest(BaseModel):
+    # {company_id, num_contract, commodity_id, f_end, free_time, user_id, uploaded_by, source_file, sheets,
+    #  batch_id, run_id, replace: {mode: none|same_routes|contract, contract?}, profile?}
+    header: dict
+    routes: list[dict]
+    dry_run: bool = False
+
+
+@app.post("/ocean/insert")
+async def ocean_insert(body: OceanInsertRequest):
+    """Inserta las rutas confirmadas (una transacción). dry_run: valida y cuenta sin escribir."""
+    result = await run_in_threadpool(_ocean_call, ocean_db.insert, body.header, body.routes, body.dry_run)
+    if not body.dry_run and body.header.get("profile"):
+        try:
+            result["profiles_saved"] = await run_in_threadpool(
+                ocean_service.save_profile, body.header["company_id"], body.header["profile"],
+                body.header.get("uploaded_by"))
+        except Exception as e:  # el formato es una ayuda: si no se guarda, la subida ya está hecha
+            result["profiles_saved"] = 0
+            result["profile_error"] = str(e)
+    return result
+
+
+@app.get("/ocean/uploads")
+async def ocean_uploads(limit: int = 30, company_id: int | None = None):
+    return await run_in_threadpool(ocean_db.list_uploads, limit, company_id)
+
+
+@app.get("/ocean/uploads/{batch_id}/tariffs")
+async def ocean_upload_tariffs(batch_id: str):
+    try:
+        return await run_in_threadpool(ocean_db.batch_tariffs, batch_id)
+    except ocean_db.BatchNotFound:
+        raise HTTPException(404, "That upload is not in the history.")
+
+
+@app.post("/ocean/uploads/revert")
+async def ocean_revert(body: RevertRequest):
+    """Deshace un lote: borra lo no usado, desactiva lo usado y restaura lo que el lote archivó."""
+    try:
+        return await run_in_threadpool(ocean_db.revert, body.batch_id, body.reverted_by, body.dry_run)
+    except ocean_db.BatchNotFound:
+        raise HTTPException(404, "That upload is not in the history.")
+    except ocean_db.AlreadyReverted:
+        raise HTTPException(409, "That upload was already reverted.")
+
+
+@app.get("/ocean/carriers")
+async def ocean_carriers(q: str = "", limit: int = 20):
+    return await run_in_threadpool(ocean_service.carriers, q, limit)
+
+
+@app.get("/ocean/catalogs")
+async def ocean_catalogs():
+    """Commodities marítimos, fees marítimos, contenedores y roles de columna."""
+    return await run_in_threadpool(ocean_service.catalogs)
+
+
+@app.get("/ocean/ports")
+async def ocean_ports_search(q: str, limit: int = 15):
+    return await run_in_threadpool(ocean_ports.search, q, max(1, min(limit, 50)))
+
+
+class OceanPortAliasRequest(BaseModel):
+    company_id: int
+    code: str
+    transport_id: int
+    fullname: str | None = None
+
+
+@app.post("/ocean/ports/alias")
+async def ocean_port_alias(body: OceanPortAliasRequest):
+    """Guarda el código de la naviera para un puerto (transport_providers): la próxima subida lo resuelve sola."""
+    return await run_in_threadpool(_ocean_call, ocean_ports.save_alias, body.company_id, body.code,
+                                   body.transport_id, body.fullname)
