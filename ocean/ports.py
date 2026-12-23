@@ -6,7 +6,8 @@ TariffsUpload hacía una o dos consultas POR código (y en modo nombre varias po
   Las tarifas marítimas usan puertos y rampas (2) y, de destino, ciudades del interior (3). Aeropuertos (1)
   no: "LOS" (Los Angeles partido) salía como el aeropuerto de Lagos.
 - Modo nombre: se cargan una vez los nombres de puertos (~1.2k) y de la naviera y se compara en memoria,
-  con las mismas reglas: override exacto de la naviera, LIKE más corto, luego palabra por palabra.
+  con las mismas reglas: override exacto de la naviera (primero el nombre completo, "Manzanillo, Mexico",
+  y luego lo que va antes de la coma), LIKE más corto, luego palabra por palabra.
 - Grupos de puertos (`port_groups`): un nombre de grupo en la celda se expande a sus puertos.
 """
 import os
@@ -28,6 +29,11 @@ def normalize_name(raw: str) -> str:
     if "," in s:
         s = s[: s.index(",")]
     return s.strip().upper()
+
+
+def alias_key(raw: str) -> str:
+    """Clave para comparar un alias con la celda: sin mayúsculas ni espacios de más ("Manzanillo ,Mexico")."""
+    return re.sub(r"\s*,\s*", ", ", re.sub(r"\s+", " ", (raw or "").strip())).lower()
 
 
 def load_groups(mode: str) -> dict[str, list[str]]:
@@ -62,7 +68,7 @@ def _name_index(company_id: int | None):
         for f, tid, pt, tname, cid, tpid in cur.fetchall():
             prov.append((normalize_name(f), tid, pt, tname))
             if company_id and cid == company_id:
-                key = f.strip().lower()
+                key = alias_key(f)
                 if key not in overrides or tpid > overrides[key][0]:  # el más nuevo gana (ORDER BY id DESC)
                     overrides[key] = (tpid, tid, pt, tname)
         return [p for p in ports if p[0]], [p for p in prov if p[0]], overrides
@@ -140,7 +146,8 @@ def resolve_names(names, company_id: int | None) -> dict[str, dict]:
         if not term:
             continue
         hit, source = None, None
-        ov = overrides.get(term.lower())
+        # Primero el nombre completo: con el alias "Manzanillo" → Panamá, "Manzanillo, Mexico" necesita el suyo.
+        ov = overrides.get(alias_key(n)) or overrides.get(alias_key(term))
         if ov:
             hit, source = (None, ov[1], ov[2], ov[3]), "override"
         if not hit:
