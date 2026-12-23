@@ -8,12 +8,13 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ocean import detector, reader  # noqa: E402
+from ocean import detector, ports as ocean_ports, reader  # noqa: E402
 from ocean.extract import extract, parse_date, parse_fee_codes, split_ports, to_number  # noqa: E402
 
 TODAY = "2026-01-01"
@@ -88,6 +89,25 @@ class Ports(unittest.TestCase):
         self.assertEqual(split_ports("NINGBO QINGDAO HONG KONG", "name", known), ["NINGBO", "QINGDAO", "HONG KONG"])
         self.assertEqual(split_ports("VUNG TAU", "name", known), ["VUNG TAU"])
         self.assertEqual(split_ports("AS1", groups={"AS1": ["CNSHA", "KRPUS"]}), ["CNSHA", "KRPUS"])
+
+
+class PortNames(unittest.TestCase):
+    PORTS = [("MANZANILLO", 1548, None, "Manzanillo(MXZLO)"), ("MANZANILLO", 49072, None, "Manzanillo(PAMIT)")]
+    PANAMA = {"manzanillo": (147, 49072, None, "Manzanillo(PAMIT)")}
+    MEXICO = {"manzanillo, mexico": (148, 1548, None, "Manzanillo(MXZLO)")}
+
+    def ids(self, names, overrides):
+        with mock.patch.object(ocean_ports, "_name_index", return_value=(self.PORTS, [], overrides)):
+            return {k: v["id"] for k, v in ocean_ports.resolve_names(names, 1030).items()}
+
+    def test_full_name_alias_wins_over_short_one(self):
+        got = self.ids(["Manzanillo, Mexico", "MANZANILLO ,MEXICO", "Manzanillo, Panama", "Manzanillo"],
+                       {**self.PANAMA, **self.MEXICO})
+        self.assertEqual(got, {"MANZANILLO, MEXICO": 1548, "MANZANILLO ,MEXICO": 1548,
+                               "MANZANILLO, PANAMA": 49072, "MANZANILLO": 49072})
+
+    def test_without_full_name_alias_keeps_short_one(self):
+        self.assertEqual(self.ids(["Manzanillo, Panama"], self.PANAMA), {"MANZANILLO, PANAMA": 49072})
 
 
 class Detection(unittest.TestCase):

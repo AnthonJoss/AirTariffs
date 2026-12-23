@@ -32,7 +32,7 @@ Air fare/tariff REST API built with FastAPI (single module: `main.py`). Dependen
 - Flujo: `/ocean/sheets` (mapeo detectado o formato guardado por naviera en `ocean_upload_profiles`) → `/ocean/parse` (preview, no escribe) → `/ocean/insert` (una transacción; lote en `ocean_tariff_uploads`, que se deshace con `/ocean/uploads/revert`).
 - Fees extra (`extra_fees`): condiciones `apply_to`, `port_condition`, `port_codes`, `country_filter` y `text_condition {terms, column?}` (palabra completa en las columnas de comentario; ONE: EFS solo donde la nota lo menciona).
 - `type_tariff = 1`, `via_id` = POL. Fee de flete por `load_type_id` (`ocean/containers.py`); los fees se resuelven por id (hay dos `O/F RH40`).
-- Puertos: modo código (UN/LOCODE, luego `transport_providers` de la naviera) o nombre (override de la naviera, luego LIKE). El modo se sugiere por los valores de la columna. Nunca aeropuertos (`type_id` 1). Lo que falta se resuelve desde el office y queda como alias en `transport_providers`.
+- Puertos: modo código (UN/LOCODE, luego `transport_providers` de la naviera) o nombre (alias de la naviera con el nombre completo, `Manzanillo, Mexico`; luego con lo que va antes de la coma; luego LIKE). El modo se sugiere por los valores de la columna. Nunca aeropuertos (`type_id` 1). Lo que falta se resuelve desde el office y queda como alias en `transport_providers`.
 - Reemplazo: `none` / `same_routes` / `contract`; lo reemplazado queda `active = 0` y el revert lo reactiva.
 - Tests sin BD: `.venv/bin/python -m unittest discover -s tests`.
 
