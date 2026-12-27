@@ -14,7 +14,7 @@ import re
 import tariff_parser
 
 # Modelo propio (no el del análisis de PDFs): extraer reglas de un texto corto alcanza con un "mini".
-MODEL = os.getenv("TARIFF_RULES_MODEL", "gpt-4.1-mini")
+MODEL = os.getenv("TARIFF_RULES_MODEL", "gpt-6-luna")
 
 BASES = ("per_kg", "per_kg_gross", "per_awb", "pct_freight")
 CODE_KEYS = ("dest_in", "dest_not_in", "origin_in", "origin_not_in")
@@ -71,7 +71,7 @@ def ask_llm(terms_text: str, catalog: list[dict], air_ids: set[int], model: str 
 
     resp = OpenAI().chat.completions.create(
         model=model,
-        temperature=0,
+        **tariff_parser.model_options(model),
         response_format={"type": "json_object"},
         messages=[{"role": "system", "content": system}, {"role": "user", "content": terms_text}],
     )

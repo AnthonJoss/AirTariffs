@@ -24,7 +24,14 @@ import versions_ai
 
 CACHE_DIR = Path(__file__).parent / "cache"
 SUPPORTED_SUFFIXES = (".pdf",) + excel_reader.EXCEL_SUFFIXES
-MODEL = os.getenv("TARIFF_LLM_MODEL", "gpt-4o")
+MODEL = os.getenv("TARIFF_LLM_MODEL", "gpt-6-luna")
+
+
+# gpt-4o/4.1 se apagan el 2027-01-14. gpt-6-luna necesita razonamiento 'low': con 'none' inventaba el fuel cuando el archivo
+# no trae esa columna. Con razonamiento no se acepta temperature; los gpt-4 no aceptan reasoning_effort.
+def model_options(model: str) -> dict:
+    return {"temperature": 0} if model.startswith("gpt-4") else {"reasoning_effort": "low"}
+
 
 SYSTEM = """Extraes tarifas aéreas de carga desde el texto de un PDF enviado por una aerolínea o agente.
 Responde SOLO con un JSON válido y COMPACTO (sin espacios ni saltos de línea innecesarios) con este esquema:
@@ -112,7 +119,7 @@ def _call_llm(system: str, text: str, nudge: str = "") -> dict:
         raise RuntimeError("Falta OPENAI_API_KEY (variable de entorno o archivo .env).")
     resp = OpenAI().chat.completions.create(
         model=MODEL,
-        temperature=0,
+        **model_options(MODEL),
         seed=7,
         response_format={"type": "json_object"},
         messages=[
@@ -138,7 +145,7 @@ def meta_with_llm(text: str, file_name: str = "", context: str = "") -> dict:
         return json.loads(cache_file.read_text(encoding="utf-8"))
     resp = OpenAI().chat.completions.create(
         model=MODEL,
-        temperature=0,
+        **model_options(MODEL),
         seed=7,
         response_format={"type": "json_object"},
         messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],

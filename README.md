@@ -7,7 +7,7 @@ Servicio FastAPI que analiza PDFs de tarifas aéreas con IA y las inserta en
 
 ```
 office_tms ─► tmsbackendnew (TariffUploadController, solo Admin) ─► AirTariffs (Cloud Run)
-                                                                     ├─ pdfplumber + OpenAI (gpt-4o)
+                                                                     ├─ pdfplumber + OpenAI (gpt-6-luna)
                                                                      └─ MySQL: tariffs, tariff_feeds, airtariff_client_terms
 ```
 
@@ -161,8 +161,8 @@ determinista se usa siempre que no haya instrucciones extra para esa subida.
 | `MYSQL_HOST_OVERRIDE` / `MYSQL_PORT_OVERRIDE` | opcional | — |
 | `TARIFF_API_KEY` | sin definir | Secreto `AIRTARIFFS_API_KEY` |
 | `CORS_ORIGIN_REGEX` | localhost | localhost + `office-tms-*.run.app` |
-| `TARIFF_LLM_MODEL` | `gpt-4o` | `gpt-4o` |
-| `TARIFF_RULES_MODEL` | `gpt-4.1-mini` | `gpt-4.1-mini` (propuesta de reglas de fees, `fee_rules_ai.py`) |
+| `TARIFF_LLM_MODEL` | `gpt-6-luna` | `gpt-6-luna` |
+| `TARIFF_RULES_MODEL` | `gpt-6-luna` | `gpt-6-luna` (propuesta de reglas de fees, `fee_rules_ai.py`) |
 
 ## Correr y desplegar
 

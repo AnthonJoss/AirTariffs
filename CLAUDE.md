@@ -12,7 +12,7 @@ Air fare/tariff REST API built with FastAPI (single module: `main.py`). Dependen
 ## Subida de tarifas (PDF → MySQL)
 
 - Flujo: `/tariffs-ui` sube el PDF **o Excel (.xlsx/.xlsm)** → `tariff_parser.py` (pdfplumber / `excel_reader.py` + OpenAI + perfiles por cliente en `client_profiles.py`) → pantalla de revisión → `tariff_db.insert_tariffs` (una transacción) en `tariffs`.
-- Requiere `OPENAI_API_KEY` (gpt-4o) (env o `.env`). La BD usa `db_conn.py`, perfil `local` por defecto (no cambiar a `remote` sin pedirlo).
+- Requiere `OPENAI_API_KEY` (gpt-6-luna) (env o `.env`). La BD usa `db_conn.py`, perfil `local` por defecto (no cambiar a `remote` sin pedirlo).
 - Mapeo de tramos de peso → columnas `n/forty_five_more/hundred_more/three_hundred_more/five_hundred_more/thousand_more`: tramo más alto ≤ el requerido, si no hay el más bajo (misma regla que MailReader `analizar_egypt.py`).
 - Fees (`tariff_feeds`, USD/kg): `header.fees` van a todas las filas; `rows[].fees` solo a esa fila (fees individuales del office); `fuel_fee_id` + columna fuel por fila.
 - Tramos: `n` solo si el documento tiene tramo base (N/Normal/-100/1k); si empieza en `+45` queda vacío (EgyptAir: `n_from_lowest` en su perfil). `tier_headers.py` fija los `from_kg` según el encabezado (el modelo a veces corre las columnas). `extract_with_llm` cuenta las líneas de datos y reintenta si el modelo devuelve menos (`row_check`); `seed=7`.

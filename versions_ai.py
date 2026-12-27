@@ -11,7 +11,7 @@ import json
 import os
 import re
 
-MODEL = os.getenv("TARIFF_RULES_MODEL", "gpt-4.1-mini")
+MODEL = os.getenv("TARIFF_RULES_MODEL", "gpt-6-luna")
 MODES = ("surcharge", "pct", "same")
 MAX_CHARS = 40_000
 
@@ -103,7 +103,7 @@ def detect(terms: list[dict], extra: str | None, doc_head: str) -> list[dict]:
 
     resp = OpenAI().chat.completions.create(
         model=MODEL,
-        temperature=0,
+        **tariff_parser.model_options(MODEL),
         response_format={"type": "json_object"},
         messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": blob}],
     )
