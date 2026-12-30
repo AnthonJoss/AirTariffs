@@ -11,6 +11,8 @@ traen tres columnas "Code" (origen, vía, destino) y sin esto la última pisaba 
 Rate Output de Maersk: cada tarifa es un bloque (fila BAS + una fila por recargo). Se aplana a una
 fila por tarifa, con los recargos como tabla HTML en Comments y columnas internas `MFEE_*` con los
 montos de VP1/PSE/OCE por contenedor (ver `extract.MAERSK_FEE_RULES`).
+
+Cotización de Hapag (hoja "Detail", una fila por cargo): se aplana en `ocean/hapag.py`.
 """
 import io
 import re
@@ -18,6 +20,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 import openpyxl
+
+from . import hapag
 
 EXCEL_SUFFIXES = (".xlsx", ".xlsm")
 HEADER_SCAN = 10
@@ -292,7 +296,7 @@ def is_excel(name: str) -> bool:
 
 
 def read_workbook(source) -> list[dict]:
-    """Todas las hojas con datos. Si el libro es un Rate Output de Maersk devuelve solo la hoja aplanada."""
+    """Todas las hojas con datos. Un Rate Output de Maersk o una cotización de Hapag devuelven solo la hoja aplanada."""
     if isinstance(source, (bytes, bytearray)):
         source = io.BytesIO(source)
     elif isinstance(source, Path):
@@ -309,6 +313,13 @@ def read_workbook(source) -> list[dict]:
         h = _maersk_header_row(grid)
         if h is not None:
             return [_maersk_flatten(name, grid, h)]
+        h = hapag.header_row(grid)
+        if h is not None:
+            flat = hapag.flatten(grid, h, grids)
+            table = _table(name, flat["grid"], source=flat["source"])
+            for row, extra in zip(table["rows"], flat["extra"]):
+                row.update(extra)  # internos (con "_"): recargos por contenedor, inicio de vigencia, fila real
+            return [table]
     return [t for name, hidden, grid in grids if (t := _table(name, grid, hidden))]
 
 

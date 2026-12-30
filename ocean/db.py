@@ -170,12 +170,13 @@ def _prepare(header: dict, routes: list[dict]) -> list[dict]:
             if lt not in ALLOWED_LOAD_TYPES:
                 raise UploadError(f"Route {i}: unsupported container (load type {lt}).")
             base = _num(c.get("base"))
-            if base <= 0:
-                continue
             extras = [
                 {"fee_id": int(e["fee_id"]), "amount": _num(e.get("amount")), "fee_comment": e.get("fee_comment")}
-                for e in (c.get("extras") or []) if e.get("fee_id") and _num(e.get("amount")) > 0
+                for e in (c.get("extras") or []) if e.get("fee_id") and _num(e.get("amount")) != 0
             ]
+            # Hapag cotiza fletes negativos con los recargos aparte: lo que debe ser positivo es el total.
+            if round(base + sum(e["amount"] for e in extras), 2) <= 0:
+                continue
             route_for_comment = {
                 "origin": {"code": o.get("code"), "name": o.get("name")},
                 "destination": {"code": d.get("code"), "name": d.get("name")},

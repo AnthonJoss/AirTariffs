@@ -14,6 +14,8 @@ lleva un contenedor por columna de costo con valor. Reglas que se conservan de T
 - Layout "alto": un código de contenedor por fila (D2/D4…) + una sola columna de costo.
 - Celda con varios recargos "NBF(251,USD,Container)/…" (ZIM): cada código → fee (sin mapear → 71).
 - Maersk (1030): VP1/PSE/OCE del Rate Output aplanado como fees extra.
+- Hapag (`ocean/hapag.py`): los recargos llegan ya clasificados en `_charges` por columna de tarifa. Solo ahí el
+  flete puede ser negativo; lo que no puede ser ≤ 0 es el total.
 - `cost` de la tarifa = flete base + extras; el flete va como feed con el fee del contenedor.
 """
 import re
@@ -340,6 +342,7 @@ def extract(rows: list[dict], mappings: list[dict], cfg: dict, ports: dict, spli
         f_start = None
         if not f_end:  # ONE: "Rates are valid from 2026-10-01 through 2026-12-31." en la columna de comentarios
             f_start, f_end = validity_from_text(" ".join(str(raw.get(h, "")) for h in comment_cols))
+        f_start = f_start or parse_date(raw.get("_f_start") or "")
         if f_end and f_end < today:
             stats["expired_skipped"] += 1
             continue
@@ -369,13 +372,16 @@ def extract(rows: list[dict], mappings: list[dict], cfg: dict, ports: dict, spli
                                        "fee_comment": None})
 
         # Bases por contenedor de esta fila (independientes de la combinación de puertos).
+        row_charges: dict[int, list[dict]] = {}
         bases: list[tuple[int, str, float]] = []  # (load_type_id, key, base)
         for role in COST_ROLES:
             m = by_role.get(role)
             if not m:
                 continue
             val = to_number(raw.get(m["header"]))
-            if val is None or val <= 0:
+            # Por encabezado y no por contenedor: si el usuario cambia el rol de la columna, los recargos la siguen.
+            charges = (raw.get("_charges") or {}).get(m["header"]) or []
+            if val is None or val + sum(e["amount"] for e in charges) <= 0:
                 continue
             if reefer_row:
                 if role == "cost_40hc":
@@ -385,6 +391,7 @@ def extract(rows: list[dict], mappings: list[dict], cfg: dict, ports: dict, spli
                     continue
             lt, key = ROLE_TO_LOAD[role]
             bases.append((lt, key, val))
+            row_charges[lt] = charges
         if generic and row_lt in LOAD_TYPE_LABEL:
             val = to_number(raw.get(generic["header"]))
             if val is not None and val > 0:
@@ -445,6 +452,7 @@ def extract(rows: list[dict], mappings: list[dict], cfg: dict, ports: dict, spli
                                 extras.append({"fee_id": int(ef["fee_id"]), "name": ef.get("name") or "",
                                                "amount": round(amount, 2), "fee_comment": fee_comment})
                         extras.extend(fee_code_costs)
+                        extras.extend(dict(e) for e in row_charges.get(lt, []))
                         if company_id == MAERSK_COMPANY_ID and key in MAERSK_FEE_CONTAINERS:
                             for code, (fee_id, name, fcomment, amap) in MAERSK_FEE_RULES.items():
                                 a = to_number(raw.get(maersk_fee_header(code, key)))
