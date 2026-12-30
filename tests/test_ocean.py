@@ -310,5 +310,99 @@ class MaerskRateOutput(unittest.TestCase):
         self.assertIn("<table", c["20'"]["note"])                 # recargos como tabla en el comentario
 
 
+class HapagQuotationTest(unittest.TestCase):
+    """Cotización "Quotation_Q….xlsx": hoja Detail con una fila por cargo y el encabezado en la fila 18."""
+
+    HEAD = ["", "Srv ID", "Charge Type", "Container", "Export Haulage", "Import Haulage", "Origin", "Origin UN Locode",
+            "Origin Country", "Port of Loading", "Port of Loading Country", "Port of Loading UN Locode",
+            "Port of Discharge", "Port of Discharge UN Locode", "Port of Discharge Country", "T/T*", "Commodity",
+            "Charge Code", "Curr.", "Amount", "Unit of Measure", "Not Subject to Charges", "Mode of Transport",
+            "Unit of Measure", "Lower Value ", "Upper Value"]
+
+    def line(self, srv, kind, code, amount, container="40'STD/HC   ", curr="USD", mode="", low=None, high=None,
+             country="CN", unit="CTR", skip=" "):
+        return ["", srv, kind, container, "Ramp", "Port", "CHICAGO, IL", "USCHI", "US", "NORFOLK, VA", "US", "USORF",
+                "NINGBO", "CNNGB", country, 41, "PROTEIN POWDER   ", code, curr, amount, unit, skip, mode,
+                "TON" if low else "   ", low, high]
+
+    def table(self, lines):
+        top = [[""] * 26 for _ in range(17)]
+        top[1][16:18], top[2][16:18] = ["VALID FROM", "VALID TO"], [datetime(2027, 1, 1), datetime(2027, 3, 31)]
+        top[8][16], top[9][16] = "QUOTATION NO.", "Q2612ATL00872/1"
+        data = book({
+            "Detail": [*top, self.HEAD, *lines, ["", "Registered Office: Hamburg"]],
+            "Overview": [["Srv ID", "FROM", "PORT OF LOADING", "Seafreight"], [1, "CHICAGO", "NORFOLK", -405]],
+            "Glossary": [["", "Code", "Description"], ["", "PCO", "Port Charge Origin"], ["", "XYZ", "Some Fee"]],
+        })
+        tables = reader.read_workbook(data)
+        self.assertEqual([t["name"] for t in tables], ["Detail"])
+        return tables[0]
+
+    def routes(self, lines, maps=None):
+        t = self.table(lines)
+        return run(t, maps or mapping_of(t), resolved=ports("USCHI", "USORF", "CNNGB"))["routes"]
+
+    def base_lines(self, srv=1, freight=-405):
+        return [self.line(srv, "Freight Rate", "Lumpsum", freight, mode="Rail", skip="OAO, THD"),
+                self.line(srv, "Export Surcharge", "PCO", 7.5),
+                self.line(srv, "Export Surcharge", "EFO", 138, mode="Rail"),
+                self.line(srv, "Freight Surcharge", "MFS", 660)]
+
+    def test_negative_freight_plus_surcharges(self):
+        t = self.table(self.base_lines() + self.base_lines(2, -55))
+        self.assertEqual((t["source"]["contract"], t["source"]["valid_from"], t["source"]["valid_to"]),
+                         ("Q2612ATL00872", "2027-01-01", "2027-03-31"))
+        a, b = self.routes(self.base_lines() + self.base_lines(2, -55))
+        self.assertEqual((a["origin"]["code"], a["via"]["code"], a["destination"]["code"]), ("USCHI", "USORF", "CNNGB"))
+        self.assertEqual((a["excel_row"], a["f_start"], a["f_end"]), (19, "2027-01-01", "2027-03-31"))
+        self.assertEqual(a["commodity_label"], "PROTEIN POWDER")
+        self.assertEqual([(c["load_type_id"], c["base"], c["total"]) for c in a["containers"]],
+                         [(9, -405, 400.5), (10, -405, 400.5)])
+        self.assertEqual([(e["fee_id"], e["amount"], e["fee_comment"]) for e in a["containers"][0]["extras"]],
+                         [(20, 7.5, "Port Charges Origin"), (71, 138, "Emergency Fuel Origin Rail"),
+                          (109, 660, "Marine Fuel Surcharge")])
+        self.assertIn("Not subject to: OAO, THD", a["containers"][0]["note"])
+        self.assertEqual(b["containers"][0]["total"], 750.5)
+
+    def test_insert_keeps_negative_freight(self):
+        from ocean.db import _prepare
+        rows = _prepare({"company_id": 40, "source_file": "q.xlsx"}, self.routes(self.base_lines()))
+        self.assertEqual([(r["base"], r["cost"], len(r["extras"])) for r in rows], [(-405, 400.5, 3)] * 2)
+
+    def test_weight_and_import_charges_only_in_comment(self):
+        extra = [self.line(1, "Export Surcharge", "OAO", 225, low=23.7, high=30.4),
+                 self.line(1, "Import Surcharge", "THD", 255, curr="EUR")]
+        c = self.routes(self.base_lines() + extra)[0]["containers"][0]
+        self.assertEqual(c["total"], 400.5)
+        self.assertIn("23.7 - 30.4 TON", c["note"])
+        self.assertIn("EUR", c["note"])
+
+    def test_import_charges_to_venezuela_are_fees(self):
+        lines = [self.line(1, "Freight Rate", "Lumpsum", 1000, country="VE"),
+                 self.line(1, "Import Surcharge", "THD", 200, country="VE")]
+        self.assertEqual([(e["fee_id"], e["amount"]) for e in self.routes(lines)[0]["containers"][0]["extras"]], [(54, 200)])
+
+    def test_containers_with_their_own_charges(self):
+        lines = [self.line(1, "Freight Rate", "SEA", 500, "20'STD"), self.line(1, "Freight Rate", "SEA", 900, "40'HC"),
+                 self.line(1, "Freight Surcharge", "MFS", 330, "20'STD"), self.line(1, "Freight Surcharge", "MFS", 660, "40'HC")]
+        r = self.routes(lines)
+        self.assertEqual(len(r), 1)
+        self.assertEqual([(c["load_type_id"], c["total"]) for c in r[0]["containers"]], [(8, 830), (10, 1560)])
+
+    def test_charges_follow_the_column_when_its_role_changes(self):
+        t = self.table(self.base_lines())
+        maps = [{**m, "role": "cost_45"} if m["header"] == "40HC" else m for m in mapping_of(t) if m["header"] != "40'"]
+        r = run(t, maps, resolved=ports("USCHI", "USORF", "CNNGB"))["routes"]
+        self.assertEqual([(c["load_type_id"], c["total"]) for c in r[0]["containers"]], [(11, 400.5)])
+
+    def test_refuses_what_it_cannot_price(self):
+        for bad in (self.line(1, "Freight Surcharge", "MFS", 10, curr="EUR"),
+                    self.line(1, "Freight Rate", "SEA", 10, "40'OT"),
+                    self.line(1, "Freight Rate", "SEA", 10),
+                    self.line(9, "Freight Surcharge", "MFS", 10)):
+            with self.assertRaises(ValueError):
+                self.table(self.base_lines() + [bad])
+
+
 if __name__ == "__main__":
     unittest.main()
